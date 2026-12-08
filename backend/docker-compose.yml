@@ -1,0 +1,33 @@
+# Local development: database only →  docker compose up -d db
+# Everything (database + API)       →  docker compose up --build
+name: salon-viva-backend   # keeps the existing database volume after the folder move
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: salonviva
+      POSTGRES_PASSWORD: salonviva
+      POSTGRES_DB: salonviva
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U salonviva"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://salonviva:salonviva@db:5432/salonviva?schema=public
+    ports:
+      - "4000:4000"
+
+volumes:
+  pgdata:

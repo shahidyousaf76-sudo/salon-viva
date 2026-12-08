@@ -1,0 +1,233 @@
+// Salon Viva database schema
+// Times are stored in UTC. Minutes-of-day fields (openMin, startMin…) are in the salon's local time zone.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  STYLIST
+}
+
+enum BookingStatus {
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum BookingSource {
+  ONLINE
+  PHONE
+  WALK_IN
+}
+
+enum PaymentMethod {
+  IN_SHOP
+  ONLINE
+}
+
+enum SignInMethod {
+  EMAIL
+  GOOGLE
+  FACEBOOK
+  /// A mobile number, with the code sent by WhatsApp
+  PHONE
+}
+
+/// Online payments only: what is paid in the shop is not tracked here
+enum PaymentStatus {
+  UNPAID
+  PAID
+  REFUNDED
+}
+
+/// One row (id = 1) with the salon's booking rules
+model Settings {
+  id              Int      @id @default(1)
+  salonName       String   @default("Salon Viva")
+  address         String   @default("")
+  phone           String   @default("")
+  email           String   @default("")
+  timezone        String   @default("Europe/Copenhagen")
+  currency        String   @default("DKK")
+  slotIntervalMin Int      @default(15)
+  bufferMin       Int      @default(10)
+  minLeadMin      Int      @default(120)
+  maxDaysAhead    Int      @default(60)
+  freeCancelHours Int      @default(24)
+  updatedAt       DateTime @updatedAt
+}
+
+/// weekday: 0 = Sunday … 6 = Saturday. No row = closed that day.
+model OpeningHours {
+  weekday  Int @id
+  openMin  Int
+  closeMin Int
+}
+
+model Stylist {
+  id           String         @id @default(cuid())
+  name         String
+  title        String         @default("")
+  bio          String         @default("")
+  photoUrl     String?
+  active       Boolean        @default(true)
+  sortOrder    Int            @default(0)
+  services     Service[]
+  workingHours WorkingHours[]
+  timeOff      TimeOff[]
+  bookings     Booking[]
+  user         User?
+  createdAt    DateTime       @default(now())
+}
+
+model WorkingHours {
+  id        String  @id @default(cuid())
+  stylistId String
+  stylist   Stylist @relation(fields: [stylistId], references: [id], onDelete: Cascade)
+  weekday   Int
+  startMin  Int
+  endMin    Int
+
+  @@unique([stylistId, weekday])
+}
+
+model TimeOff {
+  id        String   @id @default(cuid())
+  stylistId String
+  stylist   Stylist  @relation(fields: [stylistId], references: [id], onDelete: Cascade)
+  startsAt  DateTime
+  endsAt    DateTime
+  reason    String   @default("Time off")
+
+  @@index([stylistId, startsAt])
+}
+
+model ServiceCategory {
+  id        String    @id @default(cuid())
+  name      String    @unique
+  sortOrder Int       @default(0)
+  services  Service[]
+}
+
+model Service {
+  id           String           @id @default(cuid())
+  name         String
+  description  String           @default("")
+  categoryId   String
+  category     ServiceCategory  @relation(fields: [categoryId], references: [id])
+  durationMin  Int
+  /// Whole kroner
+  price        Int
+  active       Boolean          @default(true)
+  sortOrder    Int              @default(0)
+  stylists     Stylist[]
+  bookingItems BookingService[]
+}
+
+model Client {
+  id               String    @id @default(cuid())
+  name             String
+  /// Normalised, e.g. +4520123456
+  phone            String    @unique
+  email            String?
+  notes            String    @default("")
+  marketingConsent Boolean   @default(false)
+  privacyConsentAt DateTime?
+  bookings         Booking[]
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+}
+
+/// A customer who has proved they own this email address or phone number (one of the two is set)
+model Account {
+  id          String       @id @default(cuid())
+  email       String?      @unique
+  /// Normalised, e.g. +4520123456
+  phone       String?      @unique
+  name        String       @default("")
+  method      SignInMethod @default(EMAIL)
+  bookings    Booking[]
+  createdAt   DateTime     @default(now())
+  lastLoginAt DateTime     @default(now())
+}
+
+/// A one-time code sent by email or WhatsApp (one of email and phone is set). Only a keyed hash of the code is stored.
+model EmailCode {
+  id        String       @id @default(cuid())
+  email     String?
+  phone     String?
+  name      String       @default("")
+  method    SignInMethod @default(EMAIL)
+  codeHash  String
+  attempts  Int          @default(0)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime     @default(now())
+
+  @@index([email, createdAt])
+  @@index([phone, createdAt])
+}
+
+model Booking {
+  id                    String           @id @default(cuid())
+  /// Short code shown to the client, e.g. SV-7K2Q
+  reference             String           @unique
+  clientId              String
+  client                Client           @relation(fields: [clientId], references: [id])
+  /// Set for online bookings made after signing in
+  accountId             String?
+  account               Account?         @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  stylistId             String
+  stylist               Stylist          @relation(fields: [stylistId], references: [id])
+  startsAt              DateTime
+  endsAt                DateTime
+  status                BookingStatus    @default(CONFIRMED)
+  source                BookingSource    @default(ONLINE)
+  notes                 String           @default("")
+  /// Secret for the client's "manage booking" link
+  manageToken           String           @unique
+  lateCancel            Boolean          @default(false)
+  reminderSentAt        DateTime?
+  services              BookingService[]
+  paymentMethod         PaymentMethod    @default(IN_SHOP)
+  paymentStatus         PaymentStatus    @default(UNPAID)
+  paidAt                DateTime?
+  /// Latest Stripe Checkout session, so one booking never has two open payments
+  stripeSessionId       String?          @unique
+  stripePaymentIntentId String?          @unique
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  @@index([stylistId, startsAt])
+  @@index([startsAt])
+}
+
+/// Services on a booking, with name and price copied at booking time
+model BookingService {
+  id          String  @id @default(cuid())
+  bookingId   String
+  booking     Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  serviceId   String
+  service     Service @relation(fields: [serviceId], references: [id])
+  name        String
+  price       Int
+  durationMin Int
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(STYLIST)
+  stylistId    String?  @unique
+  stylist      Stylist? @relation(fields: [stylistId], references: [id])
+  createdAt    DateTime @default(now())
+}
